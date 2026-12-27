@@ -1,0 +1,216 @@
+------------------------------------------------------------------------------
+--  NakedHyper_Staging — Body (SPARK_Mode => On, Zero Heap, Fail-Closed)    --
+------------------------------------------------------------------------------
+pragma SPARK_Mode (On);
+
+package body NakedHyper_Staging is
+
+   function Read_U16_LE (B : Byte_Array; Off : Positive) return Unsigned_16 is
+     (Unsigned_16 (B (Off)) or Shift_Left (Unsigned_16 (B (Off + 1)), 8))
+     with Pre => Off >= B'First and then Off <= B'Last - 1;
+
+   function Read_U64_LE (B : Byte_Array; Off : Positive) return Unsigned_64
+     with Pre => Off >= B'First and then Off <= B'Last - 7
+   is
+      Res : Unsigned_64 := 0;
+   begin
+      for I in reverse 0 .. 7 loop
+         Res := Shift_Left (Res, 8) or Unsigned_64 (B (Off + I));
+      end loop;
+      return Res;
+   end Read_U64_LE;
+
+   procedure Zeroize_Stage_Data (S : in out Staging_Buffer) is
+   begin
+      for I in Stage_Index loop
+         S.Data (I) := 0;
+      end loop;
+   end Zeroize_Stage_Data;
+
+   procedure Init_Staging (S : out Staging_Buffer) is
+   begin
+      S.State           := Stage_Idle;
+      S.Target_Cell     := 1;
+      S.Total_Len       := 0;
+      S.Received_Len    := 0;
+      S.Expected_Seq    := 0;
+      S.Expected_SHA256 := (others => 0);
+      S.Verified_Entry  := 0;
+      Zeroize_Stage_Data (S);
+   end Init_Staging;
+
+   procedure Abort_Stage (S : in out Staging_Buffer) is
+   begin
+      Zeroize_Stage_Data (S);
+      S.State           := Stage_Idle;
+      S.Total_Len       := 0;
+      S.Received_Len    := 0;
+      S.Expected_Seq    := 0;
+      S.Expected_SHA256 := (others => 0);
+      S.Verified_Entry  := 0;
+   end Abort_Stage;
+
+   procedure Begin_Stage
+     (S               : in out Staging_Buffer;
+      Target_Cell     : Cell_ID;
+      Total_Len       : Natural;
+      Expected_SHA256 : Bytes_32;
+      Build_Seq       : Unsigned_64;
+      Status          : out Status_Code)
+   is
+   begin
+      if Total_Len = 0 or else Total_Len > Max_Stage_Bytes or else Build_Seq = 0 then
+         Status := Status_Invalid_State;
+         return;
+      end if;
+
+      Abort_Stage (S);
+      S.State           := Stage_Receiving;
+      S.Target_Cell     := Target_Cell;
+      S.Total_Len       := Total_Len;
+      S.Received_Len    := 0;
+      S.Expected_Seq    := Build_Seq;
+      S.Expected_SHA256 := Expected_SHA256;
+      Status            := Status_OK;
+   end Begin_Stage;
+
+   procedure Write_Stage_Chunk
+     (S      : in out Staging_Buffer;
+      Offset : Natural;
+      Chunk  : Byte_Array;
+      Status : out Status_Code)
+   is
+   begin
+      if S.State /= Stage_Receiving then
+         Status := Status_Invalid_State;
+         return;
+      end if;
+      if Chunk'Length = 0 or else Chunk'Length > Max_Chunk_Bytes then
+         Status := Status_Invalid_State;
+         return;
+      end if;
+      if Offset > S.Total_Len or else Chunk'Length > S.Total_Len - Offset then
+         Status := Status_Out_Of_Capacity;
+         return;
+      end if;
+
+      for I in 0 .. Chunk'Length - 1 loop
+         S.Data (Offset + 1 + I) := Chunk (Chunk'First + I);
+      end loop;
+
+      if Offset + Chunk'Length > S.Received_Len then
+         S.Received_Len := Offset + Chunk'Length;
+      end if;
+      Status := Status_OK;
+   end Write_Stage_Chunk;
+
+   procedure Validate_ELF64_Header
+     (Image    : Byte_Array;
+      Target   : Target_Arch;
+      Entry_PA : out Unsigned_64;
+      Status   : out Status_Code)
+   is
+      E_Type    : Unsigned_16;
+      E_Machine : Unsigned_16;
+      Want_Mach : constant Unsigned_16 :=
+        (if Target = Arch_X86_64_SVM then EM_X86_64 else EM_AARCH64);
+      F         : constant Positive := Image'First;
+   begin
+      Entry_PA := 0;
+      Status   := Status_Manifest_Invalid;
+
+      if Image'Length < ELF64_Min_Hdr_Len or else F > Positive'Last - ELF64_Min_Hdr_Len then
+         return;
+      end if;
+
+      --  Magic: 0x7F 'E' 'L' 'F', Class: 2 (64-bit), Data: 1 (little-endian)
+      if Image (F) /= 16#7F#
+        or else Image (F + 1) /= Character'Pos ('E')
+        or else Image (F + 2) /= Character'Pos ('L')
+        or else Image (F + 3) /= Character'Pos ('F')
+        or else Image (F + 4) /= 2
+        or else Image (F + 5) /= 1
+      then
+         return;
+      end if;
+
+      E_Type    := Read_U16_LE (Image, F + 16);
+      E_Machine := Read_U16_LE (Image, F + 18);
+      if (E_Type /= ET_EXEC and then E_Type /= ET_DYN) or else E_Machine /= Want_Mach then
+         return;
+      end if;
+
+      Entry_PA := Read_U64_LE (Image, F + 24);
+      if Entry_PA = 0 then
+         return;
+      end if;
+
+      Status := Status_OK;
+   end Validate_ELF64_Header;
+
+   procedure Verify_And_Validate_Stage
+     (S             : in out Staging_Buffer;
+      Provider_PK   : Bytes_32;
+      Installed_Seq : Unsigned_64;
+      Manifest      : Cell_Manifest_Bytes;
+      Target        : Target_Arch;
+      Entry_PA_Out  : out Unsigned_64;
+      Verified_Seq  : out Unsigned_64;
+      Actual_SHA    : out Bytes_32;
+      Status        : out Status_Code)
+   is
+      Entry_PA : Unsigned_64 := 0;
+      Seq_Out  : Unsigned_64 := 0;
+      Sha_Out  : Bytes_32    := (others => 0);
+      St       : Status_Code := Status_Invalid_State;
+   begin
+      Entry_PA_Out := 0;
+      Verified_Seq := 0;
+      Actual_SHA   := (others => 0);
+
+      if S.State /= Stage_Receiving or else S.Received_Len /= S.Total_Len or else S.Total_Len = 0 then
+         Abort_Stage (S);
+         Status := Status_Invalid_State;
+         return;
+      end if;
+
+      --  1. Real SHA-256 over staged image bytes
+      Compute_SHA256 (S.Data (1 .. S.Total_Len), Sha_Out);
+      if not Constant_Time_Eq_32 (Sha_Out, S.Expected_SHA256) then
+         Abort_Stage (S);
+         Status := Status_Manifest_Invalid;
+         return;
+      end if;
+
+      --  2. Real Ed25519 signature + anti-rollback manifest verification
+      Verify_Signed_Cell_Manifest
+        (Provider_PK   => Provider_PK,
+         Expected_Cell => S.Target_Cell,
+         Installed_Seq => Installed_Seq,
+         Actual_SHA256 => Sha_Out,
+         Manifest      => Manifest,
+         Verified_Seq  => Seq_Out,
+         Status        => St);
+      if St /= Status_OK or else Seq_Out /= S.Expected_Seq then
+         Abort_Stage (S);
+         Status := (if St = Status_OK then Status_Manifest_Invalid else St);
+         return;
+      end if;
+
+      --  3. Real ELF64 guest ABI & architecture validation
+      Validate_ELF64_Header (S.Data (1 .. S.Total_Len), Target, Entry_PA, St);
+      if St /= Status_OK then
+         Abort_Stage (S);
+         Status := St;
+         return;
+      end if;
+
+      S.Verified_Entry := Entry_PA;
+      S.State          := Stage_Verified;
+      Entry_PA_Out     := Entry_PA;
+      Verified_Seq     := Seq_Out;
+      Actual_SHA       := Sha_Out;
+      Status           := Status_OK;
+   end Verify_And_Validate_Stage;
+
+end NakedHyper_Staging;
