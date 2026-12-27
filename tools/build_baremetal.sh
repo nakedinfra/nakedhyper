@@ -86,10 +86,15 @@ build_profile_images() {
 serial --unit=0 --speed=115200
 terminal_input serial console
 terminal_output serial console
+insmod all_video
+insmod efi_gop
+set gfxmode=1024x768,auto
+set gfxpayload=keep
 set timeout=0
 set default=0
 
 menuentry "NakedHyper Bare-Metal Type-1 Separation Hypervisor (x86-64 AMD-V SVM + NPT)" {
+    set gfxpayload=keep
     multiboot2 /boot/nakedhyper.elf
     boot
 }

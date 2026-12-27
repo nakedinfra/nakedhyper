@@ -9,6 +9,7 @@ with NakedCore.Arch.X86_64.Platform;
 with NakedCore.Boot;
 with NakedCore.CPU;
 with NakedCore.Drivers.Serial;
+with NakedHyper_FB;
 with NakedHyper_Crypto;               use NakedHyper_Crypto;
 with NakedHyper_Runtime;
 
@@ -197,6 +198,24 @@ package body NakedHyper_HW is
    begin
       NakedCore.CPU.Register_Worker (NakedCore_AP_Bridge'Access);
       NakedCore.Boot.Initialize (Emit_Banner => False);
+      NakedHyper_FB.Initialize;
+      NakedHyper_FB.Draw_HUD_Line
+        (0,
+         "=== NAKEDHYPER LIVE TELEMETRY (TYPE-1 ZERO-OS HYPERVISOR) ===",
+         Accent => True);
+      NakedHyper_FB.Draw_HUD_Line
+        (1,
+         "ARCH x86-64 AMD-V SVM | STAGE-2 NPT W^X | HYP 0..16 MiB ISOLATED");
+      NakedHyper_FB.Draw_HUD_Line
+        (2,
+         "CELL 1: BOOTING...  | Dedicated Core 1 (1.00 CPU)");
+      NakedHyper_FB.Draw_HUD_Line
+        (3,
+         "CELL 2: BOOTING...  | Dedicated Core 2 (1.00 CPU)");
+      NakedHyper_FB.Draw_HUD_Line
+        (4,
+         "NAKEDBUS ch1 C1->C2 | STAGING 1 MiB READY | CONTROL: SERIAL/TCP",
+         Accent => True);
 
       Boot_TSC_0    := NakedCore.Arch.X86_64.Platform.Clock_Ticks;
       LAPIC_Base_PA :=
@@ -234,14 +253,30 @@ package body NakedHyper_HW is
       return NakedCore.CPU.Atomic_Load_64 (Boot_Ready_Val'Address) /= 0;
    end HW_Is_Boot_Ready;
 
+   procedure FB_Put_String (S : String) is
+   begin
+      if not NakedHyper_FB.Is_Active then
+         return;
+      end if;
+      for I in S'Range loop
+         NakedHyper_FB.Put_Char (S (I));
+      end loop;
+   end FB_Put_String;
+
    procedure Serial_Put (S : String) is
    begin
       NakedCore.Drivers.Serial.Put_String (S);
+      FB_Put_String (S);
    end Serial_Put;
 
    procedure Serial_Put_Line (S : String) is
    begin
       NakedCore.Drivers.Serial.Put_Line (S);
+      FB_Put_String (S);
+      if NakedHyper_FB.Is_Active then
+         NakedHyper_FB.Put_Char (ASCII.CR);
+         NakedHyper_FB.Put_Char (ASCII.LF);
+      end if;
    end Serial_Put_Line;
 
    procedure Serial_Try_Get_Char (Ch : out Character; Got : out Boolean) is
@@ -267,9 +302,66 @@ package body NakedHyper_HW is
       NakedCore.CPU.Spin_Unlock (Global_Lock_Byte'Address);
    end HW_Spin_Unlock;
 
+   HUD_Tick_Cnt : Unsigned_64 := 0;
+
+   procedure Refresh_HUD_If_Due is
+      A1, A2 : Unsigned_64;
+      Buf    : String (1 .. 96);
+      Pos    : Natural;
+
+      procedure App_S (S : String) is
+      begin
+         for I in S'Range loop
+            exit when Pos >= Buf'Last;
+            Pos := Pos + 1;
+            Buf (Pos) := S (I);
+         end loop;
+      end App_S;
+
+      procedure App_U (V : Unsigned_64) is
+         Tmp : String (1 .. 20);
+         Idx : Natural := 0;
+         Cur : Unsigned_64 := V;
+      begin
+         if Cur = 0 then
+            App_S ("0");
+            return;
+         end if;
+         while Cur > 0 and then Idx < Tmp'Last loop
+            Idx := Idx + 1;
+            Tmp (Idx) := Character'Val (Character'Pos ('0') + Natural (Cur mod 10));
+            Cur := Cur / 10;
+         end loop;
+         for I in reverse 1 .. Idx loop
+            exit when Pos >= Buf'Last;
+            Pos := Pos + 1;
+            Buf (Pos) := Tmp (I);
+         end loop;
+      end App_U;
+   begin
+      if not NakedHyper_FB.Is_Active or else not Cell_Load_Ready (1) or else not Cell_Load_Ready (2) then
+         return;
+      end if;
+      HUD_Tick_Cnt := HUD_Tick_Cnt + 1;
+      if (HUD_Tick_Cnt and 16#7_FFFF#) /= 0 then
+         return;
+      end if;
+      A1 := HW_Read_Cell_Arena_Counter (9);  -- Cell_Data_Frame (1)
+      A2 := HW_Read_Cell_Arena_Counter (11); -- Cell_Data_Frame (2)
+      Pos := 0;
+      App_S ("CELL 1: RUNNING | Core 1 (1.00 CPU) | arena_ticks=");
+      App_U (A1);
+      NakedHyper_FB.Draw_HUD_Line (2, Buf (1 .. Pos));
+      Pos := 0;
+      App_S ("CELL 2: RUNNING | Core 2 (1.00 CPU) | arena_ticks=");
+      App_U (A2);
+      NakedHyper_FB.Draw_HUD_Line (3, Buf (1 .. Pos));
+   end Refresh_HUD_If_Due;
+
    procedure HW_Pause is
    begin
       NakedCore.CPU.Pause;
+      Refresh_HUD_If_Due;
    end HW_Pause;
 
    --  ======================================================================
