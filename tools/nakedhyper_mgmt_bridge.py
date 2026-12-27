@@ -60,17 +60,14 @@ class NakedHyperQEMUBridge:
                 raise FileNotFoundError(f"Missing {iso}; build NakedHyper first.")
             cmd = [
                 "qemu-system-x86_64",
-                "-machine", "pc",
-                "-cpu", "qemu64,+svm",
+                "-cpu", "EPYC,+svm",
                 "-smp", "4",
-                "-m", "512M",
+                "-m", "256M",
+                "-nographic",
+                "-no-reboot",
+                "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
                 *find_ovmf(),
                 "-cdrom", str(iso),
-                "-boot", "d",
-                "-display", "none",
-                "-serial", "stdio",
-                "-monitor", "none",
-                "-no-reboot",
             ]
         self.proc = subprocess.Popen(
             cmd,
@@ -114,10 +111,11 @@ class NakedHyperQEMUBridge:
         while time.time() - t0 < timeout:
             with self.lock:
                 tail = self.buf[start:].decode("ascii", errors="replace")
-                for ln in tail.splitlines():
-                    s = ln.strip()
-                    if s.startswith(("+", "-")):
-                        return s
+                if "\n" in tail:
+                    for ln in tail.split("\n")[:-1]:
+                        s = ln.strip()
+                        if s.startswith(("+", "-")):
+                            return s
             time.sleep(0.01)
         return "-ERR TIMEOUT"
 

@@ -158,6 +158,11 @@ package NakedHyper_Runtime_Core is
       Serial_Cmd_Sched_Status,
       Serial_Cmd_Cell_Status,
       Serial_Cmd_Signed_Hex,
+      Serial_Cmd_Stage_Begin,
+      Serial_Cmd_Stage_Chunk,
+      Serial_Cmd_Stage_Commit,
+      Serial_Cmd_Stage_Abort,
+      Serial_Cmd_Stage_Status,
       Serial_Cmd_Diag_Inject_Fault,
       Serial_Cmd_Diag_Poweroff,
       Serial_Cmd_Rejected_Prod_Policy,
@@ -182,7 +187,10 @@ package NakedHyper_Runtime_Core is
                             Kind_Out /= Serial_Cmd_Diag_Inject_Fault)
                and then (if Kind_Out = Serial_Cmd_Sched_Status then
                             Fault_Cell_Out in 1 .. Cell_ID (Max_Guest_Cores))
-               and then (if Kind_Out = Serial_Cmd_Signed_Hex then
+               and then (if Kind_Out in Serial_Cmd_Signed_Hex
+                                         | Serial_Cmd_Stage_Begin
+                                         | Serial_Cmd_Stage_Chunk
+                                         | Serial_Cmd_Stage_Commit then
                             Hex_First_Out >= Line'First
                             and then Hex_Last_Out = Line'Last
                             and then Hex_First_Out <= Hex_Last_Out);

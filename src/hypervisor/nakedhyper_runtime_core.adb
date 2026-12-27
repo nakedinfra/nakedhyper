@@ -287,6 +287,28 @@ package body NakedHyper_Runtime_Core is
          Kind_Out      := Serial_Cmd_Signed_Hex;
          Hex_First_Out := Line'First + 7;
          Hex_Last_Out  := Line'Last;
+      elsif Line = "STAGE_STATUS" then
+         Kind_Out := Serial_Cmd_Stage_Status;
+      elsif Line = "STAGE_ABORT" then
+         Kind_Out := Serial_Cmd_Stage_Abort;
+      elsif Line'Length > 12
+        and then Line (Line'First .. Line'First + 11) = "STAGE_BEGIN "
+      then
+         Kind_Out      := Serial_Cmd_Stage_Begin;
+         Hex_First_Out := Line'First + 12;
+         Hex_Last_Out  := Line'Last;
+      elsif Line'Length > 12
+        and then Line (Line'First .. Line'First + 11) = "STAGE_CHUNK "
+      then
+         Kind_Out      := Serial_Cmd_Stage_Chunk;
+         Hex_First_Out := Line'First + 12;
+         Hex_Last_Out  := Line'Last;
+      elsif Line'Length > 13
+        and then Line (Line'First .. Line'First + 12) = "STAGE_COMMIT "
+      then
+         Kind_Out      := Serial_Cmd_Stage_Commit;
+         Hex_First_Out := Line'First + 13;
+         Hex_Last_Out  := Line'Last;
       elsif Line'Length > 13
         and then Line (Line'First .. Line'First + 12) = "INJECT_FAULT "
       then

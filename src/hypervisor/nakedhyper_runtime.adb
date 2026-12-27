@@ -7,6 +7,7 @@ with NakedHyper_S2MMU;        use NakedHyper_S2MMU;
 with NakedHyper_Crypto;       use NakedHyper_Crypto;
 with NakedHyper_Lifecycle;    use NakedHyper_Lifecycle;
 with NakedHyper_Control;      use NakedHyper_Control;
+with NakedHyper_Staging;      use NakedHyper_Staging;
 with NakedHyper_Arch_Spec;    use NakedHyper_Arch_Spec;
 with NakedHyper_Sched;        use NakedHyper_Sched;
 with NakedHyper_Runtime_Core; use NakedHyper_Runtime_Core;
@@ -14,7 +15,8 @@ with NakedHyper_HW;           use NakedHyper_HW;
 
 package body NakedHyper_Runtime is
 
-   RT : Runtime_Context;
+   RT    : Runtime_Context;
+   Stage : Staging_Buffer;
 
    Max_Quiesce_Polls : constant := 200_000;
 
@@ -505,6 +507,162 @@ package body NakedHyper_Runtime is
       Quiesced_Out := Core_Execution_Quiesced (RT, Core);
    end Wait_For_Physical_Core_Quiesced;
 
+   procedure Decode_Hex_Exact
+     (Hex_Str : String;
+      Out_Buf : out Byte_Array;
+      Out_Len : out Natural;
+      Ok      : out Boolean)
+   with Global => null
+   is
+      N : constant Natural := Hex_Str'Length / 2;
+   begin
+      Out_Buf := (others => 0);
+      Out_Len := 0;
+      Ok      := False;
+      if Hex_Str'Length mod 2 /= 0 or else N = 0 or else N > Out_Buf'Length then
+         return;
+      end if;
+      for I in 0 .. N - 1 loop
+         declare
+            Hi : constant Integer := Hex_Val (Hex_Str (Hex_Str'First + I * 2));
+            Lo : constant Integer := Hex_Val (Hex_Str (Hex_Str'First + I * 2 + 1));
+         begin
+            if Hi < 0 or else Lo < 0 then
+               Out_Buf := (others => 0);
+               return;
+            end if;
+            Out_Buf (Out_Buf'First + I) := Byte (Hi * 16 + Lo);
+         end;
+      end loop;
+      Out_Len := N;
+      Ok      := True;
+   end Decode_Hex_Exact;
+
+   procedure Handle_Stage_Begin (Arg_Str : String) is
+      --  Compact fixed-hex header (45 bytes = 90 hex chars):
+      --    [1]      Cell_ID (1..104)
+      --    [2..5]   BE32 Total_Len
+      --    [6..13]  BE64 Build_Seq
+      --    [14..45] Expected SHA-256 (32 bytes)
+      Raw    : Byte_Array (1 .. 45);
+      Len    : Natural;
+      Ok     : Boolean;
+      Cell_N : Natural;
+      Tot_L  : Unsigned_32 := 0;
+      Seq_N  : Unsigned_64 := 0;
+      Sha    : Bytes_32 := (others => 0);
+      St     : Status_Code;
+   begin
+      Decode_Hex_Exact (Arg_Str, Raw, Len, Ok);
+      if not Ok or else Len /= 45 then
+         Serial_Put_Line ("-STAGE_ERR BAD_BEGIN_HDR");
+         return;
+      end if;
+      Cell_N := Natural (Raw (1));
+      if Cell_N < 1 or else Cell_N > Max_Cells then
+         Serial_Put_Line ("-STAGE_ERR BAD_CELL");
+         return;
+      end if;
+      for I in 2 .. 5 loop
+         Tot_L := Shift_Left (Tot_L, 8) or Unsigned_32 (Raw (I));
+      end loop;
+      for I in 6 .. 13 loop
+         Seq_N := Shift_Left (Seq_N, 8) or Unsigned_64 (Raw (I));
+      end loop;
+      for I in 1 .. 32 loop
+         Sha (I) := Raw (13 + I);
+      end loop;
+      Begin_Stage (Stage, Cell_ID (Cell_N), Natural (Tot_L), Sha, Seq_N, St);
+      if St = Status_OK then
+         Serial_Put ("+STAGE_OK cell=");
+         Put_U64 (Unsigned_64 (Cell_N));
+         Serial_Put (" len=");
+         Put_U64 (Unsigned_64 (Tot_L));
+         Serial_Put (" seq=");
+         Put_U64 (Seq_N);
+         Serial_Put_Line ("");
+      else
+         Serial_Put ("-STAGE_ERR ");
+         Serial_Put_Line (Status_Name (St));
+      end if;
+   end Handle_Stage_Begin;
+
+   procedure Handle_Stage_Chunk (Hex_Str : String) is
+      Raw : Byte_Array (1 .. Max_Chunk_Bytes);
+      Len : Natural;
+      Ok  : Boolean;
+      St  : Status_Code;
+   begin
+      Decode_Hex_Exact (Hex_Str, Raw, Len, Ok);
+      if not Ok then
+         Serial_Put_Line ("-STAGE_ERR BAD_CHUNK_HEX");
+         return;
+      end if;
+      Write_Stage_Chunk (Stage, Stage.Received_Len, Raw (1 .. Len), St);
+      if St = Status_OK then
+         Serial_Put ("+STAGE_CHUNK rx=");
+         Put_U64 (Unsigned_64 (Stage.Received_Len));
+         Serial_Put ("/");
+         Put_U64 (Unsigned_64 (Stage.Total_Len));
+         Serial_Put_Line ("");
+      else
+         Serial_Put ("-STAGE_ERR ");
+         Serial_Put_Line (Status_Name (St));
+      end if;
+   end Handle_Stage_Chunk;
+
+   procedure Handle_Stage_Commit (Hex_Str : String) is
+      Manifest : Cell_Manifest_Bytes := (others => 0);
+      Len      : Natural;
+      Ok       : Boolean;
+      Inst_Seq : Unsigned_64;
+      Entry_PA : Unsigned_64;
+      Ver_Seq  : Unsigned_64;
+      Sha_Out  : Bytes_32;
+      Pt_Off   : Natural;
+      Pt_Sz    : Natural;
+      Pt_Va    : Unsigned_64;
+      St       : Status_Code;
+      Pt_St    : Status_Code;
+   begin
+      Decode_Hex_Exact (Hex_Str, Manifest, Len, Ok);
+      if not Ok or else Len /= Cell_Manifest_Len then
+         Abort_Stage (Stage);
+         Serial_Put_Line ("-STAGE_ERR BAD_MANIFEST_HEX");
+         return;
+      end if;
+      Inst_Seq := RT.H.Cells (Stage.Target_Cell).Installed_Seq;
+      Verify_And_Validate_Stage
+        (S             => Stage,
+         Provider_PK   => Pinned_Provider_PK,
+         Installed_Seq => Inst_Seq,
+         Manifest      => Manifest,
+         Target        => Current_Target_Arch,
+         Entry_PA_Out  => Entry_PA,
+         Verified_Seq  => Ver_Seq,
+         Actual_SHA    => Sha_Out,
+         Status        => St);
+      if St /= Status_OK then
+         Serial_Put ("-STAGE_ERR ");
+         Serial_Put_Line (Status_Name (St));
+         return;
+      end if;
+      Parse_ELF64_First_PT_Load
+        (Stage.Data (1 .. Stage.Total_Len), Pt_Off, Pt_Sz, Pt_Va, Pt_St);
+      Serial_Put ("+STAGE_VERIFIED cell=");
+      Put_U64 (Unsigned_64 (Stage.Target_Cell));
+      Serial_Put (" seq=");
+      Put_U64 (Ver_Seq);
+      Serial_Put (" entry=");
+      Put_Hex64 (Entry_PA);
+      Serial_Put (" pt_load=");
+      Put_U64 (Unsigned_64 (Pt_Sz));
+      Serial_Put (" sha256=");
+      Put_Hex_Bytes (Sha_Out);
+      Serial_Put_Line ("");
+      pragma Unreferenced (Pt_Off, Pt_Va, Pt_St);
+   end Handle_Stage_Commit;
+
    procedure Handle_Signed_Hex
      (Hex_Str             : String;
       Shutdown_Authorized : out Boolean)
@@ -780,6 +938,28 @@ package body NakedHyper_Runtime is
                HW_Poweroff;
             end if;
 
+         when Serial_Cmd_Stage_Begin =>
+            Handle_Stage_Begin (Line (Hex_First .. Hex_Last));
+
+         when Serial_Cmd_Stage_Chunk =>
+            Handle_Stage_Chunk (Line (Hex_First .. Hex_Last));
+
+         when Serial_Cmd_Stage_Commit =>
+            Handle_Stage_Commit (Line (Hex_First .. Hex_Last));
+
+         when Serial_Cmd_Stage_Abort =>
+            Abort_Stage (Stage);
+            Serial_Put_Line ("+STAGE_ABORTED");
+
+         when Serial_Cmd_Stage_Status =>
+            Serial_Put ("+STAGE_STATUS rx=");
+            Put_U64 (Unsigned_64 (Stage.Received_Len));
+            Serial_Put ("/");
+            Put_U64 (Unsigned_64 (Stage.Total_Len));
+            Serial_Put (" seq=");
+            Put_U64 (Stage.Expected_Seq);
+            Serial_Put_Line ("");
+
          when Serial_Cmd_Diag_Inject_Fault =>
             HW_Spin_Lock;
             Arm_Diagnostic_Fault
@@ -918,6 +1098,7 @@ package body NakedHyper_Runtime is
       HW_Install_Cell_S2_Table (1, S2_Cell1);
       HW_Install_Cell_S2_Table (2, S2_Cell2);
 
+      Init_Staging (Stage);
       Serial_Put_Line ("[MMU ] SPARK Stage-2/NPT W^X  : Installed (Hyp Frames 0..7 Unmapped, Cell 1 & 2 Disjoint)");
       Serial_Put_Line ("[BUS ] NakedBus Channel 1     : Cell 1 -> Cell 2 (16-slot zeroized SPSC ring, Epoch=1)");
       Serial_Put_Line ("[CELL] Cell 1 Online (Core 1) : Seq=1 Epoch=1 Mode=Dedicated (1.00 CPU)");

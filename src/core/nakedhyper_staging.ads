@@ -17,8 +17,8 @@ with NakedHyper_Crypto; use NakedHyper_Crypto;
 
 package NakedHyper_Staging is
 
-   Max_Stage_Bytes : constant := 262_144; --  256 KiB static staging slot
-   Max_Chunk_Bytes : constant := 128;     --  Fits bounded management frames
+   Max_Stage_Bytes : constant := 1_048_576; --  1 MiB static staging slot
+   Max_Chunk_Bytes : constant := 256;       --  Fits bounded management frames
 
    subtype Stage_Index is Positive range 1 .. Max_Stage_Bytes;
    subtype Stage_Len   is Natural  range 0 .. Max_Stage_Bytes;
@@ -83,6 +83,15 @@ package NakedHyper_Staging is
       Target      : Target_Arch;
       Entry_PA    : out Unsigned_64;
       Status      : out Status_Code)
+     with Global => null;
+
+   --  Extract first PT_LOAD segment descriptor from validated ELF64 image.
+   procedure Parse_ELF64_First_PT_Load
+     (Image    : Byte_Array;
+      File_Off : out Natural;
+      File_Sz  : out Natural;
+      Vaddr    : out Unsigned_64;
+      Status   : out Status_Code)
      with Global => null;
 
    --  Full fail-closed verification: completeness + SHA-256 + Ed25519 manifest

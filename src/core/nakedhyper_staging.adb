@@ -148,6 +148,64 @@ package body NakedHyper_Staging is
       Status := Status_OK;
    end Validate_ELF64_Header;
 
+   procedure Parse_ELF64_First_PT_Load
+     (Image    : Byte_Array;
+      File_Off : out Natural;
+      File_Sz  : out Natural;
+      Vaddr    : out Unsigned_64;
+      Status   : out Status_Code)
+   is
+      F      : constant Positive := Image'First;
+      Ph_Off : Unsigned_64;
+      Ph_Ent : Unsigned_16;
+      Ph_Num : Unsigned_16;
+   begin
+      File_Off := 0;
+      File_Sz  := 0;
+      Vaddr    := 0;
+      Status   := Status_Manifest_Invalid;
+
+      if Image'Length < ELF64_Min_Hdr_Len or else F > Positive'Last - ELF64_Min_Hdr_Len then
+         return;
+      end if;
+
+      Ph_Off := Read_U64_LE (Image, F + 32);
+      Ph_Ent := Read_U16_LE (Image, F + 54);
+      Ph_Num := Read_U16_LE (Image, F + 56);
+      if Ph_Ent < 56 or else Ph_Num = 0 or else Ph_Num > 32 then
+         return;
+      end if;
+
+      for I in 0 .. Natural (Ph_Num) - 1 loop
+         declare
+            Base : constant Unsigned_64 := Ph_Off + Unsigned_64 (I) * Unsigned_64 (Ph_Ent);
+         begin
+            exit when Base > Unsigned_64 (Image'Length)
+              or else Unsigned_64 (Image'Length) - Base < 56;
+            declare
+               P_Pos  : constant Positive    := F + Natural (Base);
+               P_Type : constant Unsigned_32 :=
+                 Unsigned_32 (Read_U16_LE (Image, P_Pos))
+                 or Shift_Left (Unsigned_32 (Read_U16_LE (Image, P_Pos + 2)), 16);
+               P_Off  : constant Unsigned_64 := Read_U64_LE (Image, P_Pos + 8);
+               P_Va   : constant Unsigned_64 := Read_U64_LE (Image, P_Pos + 16);
+               P_Fsz  : constant Unsigned_64 := Read_U64_LE (Image, P_Pos + 32);
+            begin
+               if P_Type = 1 --  PT_LOAD
+                 and then P_Fsz <= Unsigned_64 (Image'Length)
+                 and then P_Off <= Unsigned_64 (Image'Length) - P_Fsz
+               then
+                  File_Off := Natural (P_Off);
+                  File_Sz  := Natural (P_Fsz);
+                  Vaddr    := P_Va;
+                  Status   := Status_OK;
+                  return;
+               end if;
+            end;
+         end;
+      end loop;
+   end Parse_ELF64_First_PT_Load;
+
    procedure Verify_And_Validate_Stage
      (S             : in out Staging_Buffer;
       Provider_PK   : Bytes_32;
