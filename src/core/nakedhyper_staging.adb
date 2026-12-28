@@ -7,10 +7,10 @@ package body NakedHyper_Staging is
 
    function Read_U16_LE (B : Byte_Array; Off : Positive) return Unsigned_16 is
      (Unsigned_16 (B (Off)) or Shift_Left (Unsigned_16 (B (Off + 1)), 8))
-     with Pre => Off >= B'First and then Off <= B'Last - 1;
+     with Pre => Off >= B'First and then Off < B'Last;
 
    function Read_U64_LE (B : Byte_Array; Off : Positive) return Unsigned_64
-     with Pre => Off >= B'First and then Off <= B'Last - 7
+     with Pre => Off >= B'First and then Off <= B'Last and then B'Last - Off >= 7
    is
       Res : Unsigned_64 := 0;
    begin
@@ -29,14 +29,14 @@ package body NakedHyper_Staging is
 
    procedure Init_Staging (S : out Staging_Buffer) is
    begin
-      S.State           := Stage_Idle;
-      S.Target_Cell     := 1;
-      S.Total_Len       := 0;
-      S.Received_Len    := 0;
-      S.Expected_Seq    := 0;
-      S.Expected_SHA256 := (others => 0);
-      S.Verified_Entry  := 0;
-      Zeroize_Stage_Data (S);
+      S := (State           => Stage_Idle,
+            Target_Cell     => 1,
+            Total_Len       => 0,
+            Received_Len    => 0,
+            Expected_Seq    => 0,
+            Expected_SHA256 => (others => 0),
+            Verified_Entry  => 0,
+            Data            => (others => 0));
    end Init_Staging;
 
    procedure Abort_Stage (S : in out Staging_Buffer) is
@@ -114,14 +114,15 @@ package body NakedHyper_Staging is
       E_Machine : Unsigned_16;
       Want_Mach : constant Unsigned_16 :=
         (if Target = Arch_X86_64_SVM then EM_X86_64 else EM_AARCH64);
-      F         : constant Positive := Image'First;
+      F         : Positive;
    begin
       Entry_PA := 0;
       Status   := Status_Manifest_Invalid;
 
-      if Image'Length < ELF64_Min_Hdr_Len or else F > Positive'Last - ELF64_Min_Hdr_Len then
+      if Image'Length < ELF64_Min_Hdr_Len or else Image'First > Positive'Last - ELF64_Min_Hdr_Len then
          return;
       end if;
+      F := Image'First;
 
       --  Magic: 0x7F 'E' 'L' 'F', Class: 2 (64-bit), Data: 1 (little-endian)
       if Image (F) /= 16#7F#
@@ -155,7 +156,7 @@ package body NakedHyper_Staging is
       Vaddr    : out Unsigned_64;
       Status   : out Status_Code)
    is
-      F      : constant Positive := Image'First;
+      F      : Positive;
       Ph_Off : Unsigned_64;
       Ph_Ent : Unsigned_16;
       Ph_Num : Unsigned_16;
@@ -165,9 +166,10 @@ package body NakedHyper_Staging is
       Vaddr    := 0;
       Status   := Status_Manifest_Invalid;
 
-      if Image'Length < ELF64_Min_Hdr_Len or else F > Positive'Last - ELF64_Min_Hdr_Len then
+      if Image'Length < ELF64_Min_Hdr_Len or else Image'First > Positive'Last - ELF64_Min_Hdr_Len then
          return;
       end if;
+      F := Image'First;
 
       Ph_Off := Read_U64_LE (Image, F + 32);
       Ph_Ent := Read_U16_LE (Image, F + 54);
@@ -217,10 +219,10 @@ package body NakedHyper_Staging is
       Actual_SHA    : out Bytes_32;
       Status        : out Status_Code)
    is
-      Entry_PA : Unsigned_64 := 0;
-      Seq_Out  : Unsigned_64 := 0;
-      Sha_Out  : Bytes_32    := (others => 0);
-      St       : Status_Code := Status_Invalid_State;
+      Entry_PA : Unsigned_64;
+      Seq_Out  : Unsigned_64;
+      Sha_Out  : Bytes_32;
+      St       : Status_Code;
    begin
       Entry_PA_Out := 0;
       Verified_Seq := 0;

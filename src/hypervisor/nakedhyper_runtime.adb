@@ -512,7 +512,8 @@ package body NakedHyper_Runtime is
       Out_Buf : out Byte_Array;
       Out_Len : out Natural;
       Ok      : out Boolean)
-   with Global => null
+   with Global => null,
+        Post   => (if Ok then Out_Len in 1 .. Out_Buf'Length else Out_Len = 0)
    is
       N : constant Natural := Hex_Str'Length / 2;
    begin
@@ -538,7 +539,11 @@ package body NakedHyper_Runtime is
       Ok      := True;
    end Decode_Hex_Exact;
 
-   procedure Handle_Stage_Begin (Arg_Str : String) is
+   procedure Handle_Stage_Begin (Arg_Str : String)
+     with Global => (In_Out => (Stage, HW_Serial_State)),
+          Pre    => Stage_Well_Formed (Stage),
+          Post   => Stage_Well_Formed (Stage)
+   is
       --  Compact fixed-hex header (45 bytes = 90 hex chars):
       --    [1]      Cell_ID (1..104)
       --    [2..5]   BE32 Total_Len
@@ -550,7 +555,7 @@ package body NakedHyper_Runtime is
       Cell_N : Natural;
       Tot_L  : Unsigned_32 := 0;
       Seq_N  : Unsigned_64 := 0;
-      Sha    : Bytes_32 := (others => 0);
+      Sha    : Bytes_32;
       St     : Status_Code;
    begin
       Decode_Hex_Exact (Arg_Str, Raw, Len, Ok);
@@ -572,6 +577,10 @@ package body NakedHyper_Runtime is
       for I in 1 .. 32 loop
          Sha (I) := Raw (13 + I);
       end loop;
+      if Tot_L = 0 or else Tot_L > Unsigned_32 (Max_Stage_Bytes) then
+         Serial_Put_Line ("-STAGE_ERR BAD_LEN");
+         return;
+      end if;
       Begin_Stage (Stage, Cell_ID (Cell_N), Natural (Tot_L), Sha, Seq_N, St);
       if St = Status_OK then
          Serial_Put ("+STAGE_OK cell=");
@@ -587,7 +596,11 @@ package body NakedHyper_Runtime is
       end if;
    end Handle_Stage_Begin;
 
-   procedure Handle_Stage_Chunk (Hex_Str : String) is
+   procedure Handle_Stage_Chunk (Hex_Str : String)
+     with Global => (In_Out => (Stage, HW_Serial_State)),
+          Pre    => Stage_Well_Formed (Stage),
+          Post   => Stage_Well_Formed (Stage)
+   is
       Raw : Byte_Array (1 .. Max_Chunk_Bytes);
       Len : Natural;
       Ok  : Boolean;
@@ -611,8 +624,13 @@ package body NakedHyper_Runtime is
       end if;
    end Handle_Stage_Chunk;
 
-   procedure Handle_Stage_Commit (Hex_Str : String) is
-      Manifest : Cell_Manifest_Bytes := (others => 0);
+   procedure Handle_Stage_Commit (Hex_Str : String)
+     with Global => (Input  => RT,
+                     In_Out => (Stage, HW_Serial_State)),
+          Pre    => Stage_Well_Formed (Stage),
+          Post   => Stage_Well_Formed (Stage)
+   is
+      Manifest : Cell_Manifest_Bytes;
       Len      : Natural;
       Ok       : Boolean;
       Inst_Seq : Unsigned_64;
@@ -889,15 +907,17 @@ package body NakedHyper_Runtime is
 
    procedure Process_Serial_Line (Line : String)
    with
-     Global => (In_Out => (RT, HW_Lock_State, HW_Serial_State, HW_Platform_State,
+     Global => (In_Out => (RT, Stage, HW_Lock_State, HW_Serial_State, HW_Platform_State,
                            HW_Guest_Mem_State, HW_Guest_Ctx_State, HW_MMU_State)),
      Pre    => not Ghost_Lock_Held
                and then Ghost_Boot_Published
                and then Runtime_Well_Formed (RT)
+               and then Stage_Well_Formed (Stage)
                and then Line'Last <= Max_Serial_Line_Len,
      Post   => not Ghost_Lock_Held
                and then Ghost_Boot_Published
                and then Runtime_Well_Formed (RT)
+               and then Stage_Well_Formed (Stage)
    is
       Kind        : Parsed_Serial_Kind;
       Hex_First   : Positive;
@@ -1112,6 +1132,7 @@ package body NakedHyper_Runtime is
          pragma Loop_Invariant (not Ghost_Lock_Held);
          pragma Loop_Invariant (Ghost_Boot_Published);
          pragma Loop_Invariant (Runtime_Well_Formed (RT));
+         pragma Loop_Invariant (Stage_Well_Formed (Stage));
 
          Serial_Try_Get_Char (Ch, Got);
          if Got then
