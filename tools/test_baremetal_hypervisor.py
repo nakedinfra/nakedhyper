@@ -271,8 +271,12 @@ def run_diagnostic_fault_suite(arch: str) -> None:
         )
 
         # Inject cross-cell rogue memory read in Cell 1 -> trapped by hardware Stage-2 / NPT!
-        trap_out = sess.send_cmd("INJECT_FAULT 1", b"[TRAP] Hardware Second-Level MMU Fault Quarantined!")
-        assert f"fault_gpa={expected_fault_gpa}" in trap_out, f"Unexpected fault GPA in: {trap_out}"
+        # Wait for fault_gpa=... directly so interleaved UART output from Cell 1 cannot
+        # truncate the line right after the "[TRAP] ..." prefix.
+        trap_out = sess.send_cmd("INJECT_FAULT 1", f"fault_gpa={expected_fault_gpa}".encode("ascii"))
+        assert "[TRAP]" in trap_out and f"fault_gpa={expected_fault_gpa}" in trap_out, (
+            f"Unexpected fault GPA in: {trap_out}"
+        )
         print(f"[PASS] {arch}: Hardware Stage-2/NPT MMU caught cross-cell read at {expected_fault_gpa}!")
 
         st_f1 = parse_status(sess.send_cmd("STATUS", b"+STATUS "))
