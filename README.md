@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="NakedHyper logo" width="128" height="128" />
+</p>
+
 # NakedHyper
 
 [![NakedHyper Formal, TCB-Minimization & Bare-Metal Hypervisor CI](https://github.com/naughtcrash/nakedhyper/actions/workflows/ci.yml/badge.svg)](https://github.com/naughtcrash/nakedhyper/actions/workflows/ci.yml)
